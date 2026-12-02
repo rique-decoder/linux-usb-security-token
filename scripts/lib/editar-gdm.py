@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Comenta somente a regra obrigatória pam_usb; preserva as demais linhas."""
 import argparse
+import errno
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,19 @@ def preparar(dados):
     return b"".join(linhas)
 
 
+def copiar_xattrs(origem, destino):
+    """Copia os atributos estendidos; sem suporte no sistema de arquivos, não há o que copiar."""
+    try:
+        nomes = os.listxattr(origem, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno == errno.ENOTSUP:
+            return
+        raise
+    for nome in nomes:
+        valor = os.getxattr(origem, nome, follow_symlinks=False)
+        os.setxattr(destino, nome, valor, follow_symlinks=False)
+
+
 def processar(caminho, consultar=False):
     caminho = Path(caminho)
     info = caminho.lstat()
@@ -51,11 +65,8 @@ def processar(caminho, consultar=False):
             if os.geteuid() == 0:
                 os.fchown(arquivo.fileno(), info.st_uid, info.st_gid)
             os.fchmod(arquivo.fileno(), stat.S_IMODE(info.st_mode))
-            # Preserve ACLs and other xattrs when replacing the file's inode.
-            # If copying any attribute fails, leave the original untouched.
-            for nome in os.listxattr(caminho, follow_symlinks=False):
-                valor = os.getxattr(caminho, nome, follow_symlinks=False)
-                os.setxattr(temp, nome, valor, follow_symlinks=False)
+            # Preserva ACLs e demais xattrs ao trocar o inode; se falhar, o original fica intacto.
+            copiar_xattrs(caminho, temp)
             os.fsync(arquivo.fileno())
         atual = caminho.lstat()
         if (atual.st_dev, atual.st_ino, atual.st_mtime_ns, atual.st_size) != (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size) or caminho.read_bytes() != dados:
